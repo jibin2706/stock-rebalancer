@@ -149,6 +149,81 @@ async function readTargetWeights(filename: string) {
 	}
 }
 
+function calculateIterativeRebalancing(
+	holdings: Holdings,
+	targetWeights: TargetWeights,
+	options: ScriptOptions
+): { actions: Map<string, { shares: number; amount: number }>; finalPortfolio: Holdings } {
+	const MAX_ITERATIONS = 10
+	let currentHoldings = structuredClone(holdings)
+	const cumulativeActions = new Map<string, { shares: number; amount: number }>()
+
+	// Initialize cumulative actions
+	for (const stock of Object.keys(targetWeights)) {
+		cumulativeActions.set(stock, { shares: 0, amount: 0 })
+	}
+
+	for (let iteration = 0; iteration < MAX_ITERATIONS; iteration++) {
+		// Calculate current targeted total
+		let targetedTotalValue = 0
+		for (const stock of Object.keys(targetWeights)) {
+			const holding = currentHoldings[stock]
+			if (holding) {
+				targetedTotalValue += holding.closingValue
+			}
+		}
+
+		if (targetedTotalValue === 0) break
+
+		let hasChanges = false
+
+		// Calculate what needs to be bought/sold
+		for (const [stock, targetPct] of Object.entries(targetWeights)) {
+			const targetValue = (targetPct / 100) * targetedTotalValue
+			const holding = currentHoldings[stock]
+
+			if (holding) {
+				const currentValue = holding.closingValue
+				const difference = targetValue - currentValue
+
+				if (Math.abs(difference) >= options.threshold) {
+					let shares = 0
+
+					if (difference > 0) {
+						// Buy
+						shares = Math.floor(difference / holding.closingPrice)
+					} else if (!options.buyOnly) {
+						// Sell (only if not in buy-only mode)
+						shares = -Math.floor(Math.abs(difference) / holding.closingPrice)
+					}
+
+					if (shares !== 0) {
+						hasChanges = true
+						const amount = shares * holding.closingPrice
+
+						// Update cumulative actions
+						const action = cumulativeActions.get(stock)!
+						action.shares += shares
+						action.amount += amount
+
+						// Update hypothetical portfolio
+						currentHoldings[stock] = {
+							quantity: holding.quantity + shares,
+							closingPrice: holding.closingPrice,
+							closingValue: holding.closingValue + amount,
+						}
+					}
+				}
+			}
+		}
+
+		// If no changes needed, we've converged
+		if (!hasChanges) break
+	}
+
+	return { actions: cumulativeActions, finalPortfolio: currentHoldings }
+}
+
 function calculateRebalancing(
 	holdings: Holdings,
 	targetWeights: TargetWeights,
@@ -158,13 +233,19 @@ function calculateRebalancing(
 	console.log('='.repeat(SEPARATOR_WIDTH))
 	console.log('STOCK REBALANCING REPORT')
 	if (options.buyOnly) console.log('(BUY-ONLY MODE - No stocks will be sold)')
+	if (options.iterative) console.log('(ITERATIVE MODE - Accounts for portfolio value changes)')
 	console.log('='.repeat(SEPARATOR_WIDTH))
 	console.log(`\nTotal Portfolio Value: ₹${formatCurrency(totalValue)}\n`)
 
+	// Use iterative rebalancing if requested
+	const iterativeResult = options.iterative ? calculateIterativeRebalancing(holdings, targetWeights, options) : null
+
 	// Calculate total value only for stocks in target weights
 	let targetedTotalValue = 0
+	const workingHoldings = iterativeResult ? iterativeResult.finalPortfolio : holdings
+
 	for (const stock of Object.keys(targetWeights)) {
-		const holding = holdings[stock]
+		const holding = workingHoldings[stock]
 		if (holding) {
 			targetedTotalValue += holding.closingValue
 		}
@@ -176,14 +257,28 @@ function calculateRebalancing(
 		return
 	}
 
-	console.log(`Targeted Portfolio Value (stocks in target weights): ₹${formatCurrency(targetedTotalValue)}\n`)
+	const initialTargetedValue = Object.keys(targetWeights).reduce((sum, stock) => {
+		const holding = holdings[stock]
+		return sum + (holding?.closingValue ?? 0)
+	}, 0)
+
+	console.log(`Targeted Portfolio Value (stocks in target weights): ₹${formatCurrency(initialTargetedValue)}`)
+	if (options.iterative && targetedTotalValue !== initialTargetedValue) {
+		console.log(
+			`Final Portfolio Value (after rebalancing): ₹${formatCurrency(targetedTotalValue)} (${
+				targetedTotalValue > initialTargetedValue ? '+' : ''
+			}${formatCurrency(targetedTotalValue - initialTargetedValue)})\n`
+		)
+	} else {
+		console.log()
+	}
 
 	// Calculate current allocation based on targeted total only
 	const currentAllocation: { [key: string]: number } = {}
 	for (const [stock, data] of Object.entries(holdings)) {
 		const weight = targetWeights[stock]
 		if (weight !== undefined) {
-			currentAllocation[stock] = (data.closingValue / targetedTotalValue) * 100
+			currentAllocation[stock] = (data.closingValue / initialTargetedValue) * 100
 		}
 	}
 
@@ -201,34 +296,53 @@ function calculateRebalancing(
 	const sortedStocks = Object.entries(targetWeights).sort((a, b) => a[0].localeCompare(b[0]))
 
 	for (const [stock, targetPct] of sortedStocks) {
-		const targetValue = (targetPct / 100) * targetedTotalValue
 		const holding = holdings[stock]
 
 		if (holding) {
-			const currentValue = holding.closingValue
 			const currentPct = currentAllocation[stock] ?? 0
-			const difference = targetValue - currentValue
 
 			let actionStr: string
-			let actionAmount = difference
+			let actionAmount: number
+			let shares: number
 
-			if (Math.abs(difference) < options.threshold) {
-				actionStr = 'HOLD'
-				actionAmount = 0
-			} else if (difference > 0) {
-				const shares = Math.floor(difference / holding.closingPrice)
-				actionStr = shares > 0 ? `BUY ${shares}` : 'HOLD'
-				if (shares === 0) actionAmount = 0
-			} else {
-				// Sell scenario
-				if (options.buyOnly) {
+			if (iterativeResult) {
+				// Use iterative results
+				const action = iterativeResult.actions.get(stock)
+				shares = action?.shares ?? 0
+				actionAmount = action?.amount ?? 0
+
+				if (shares === 0) {
 					actionStr = 'HOLD'
-					// In buy-only mode, don't count this as a sell action
-					actionAmount = 0
+				} else if (shares > 0) {
+					actionStr = `BUY ${shares}`
 				} else {
-					const shares = Math.floor(Math.abs(difference) / holding.closingPrice)
-					actionStr = shares > 0 ? `SELL ${shares}` : 'HOLD'
+					actionStr = `SELL ${Math.abs(shares)}`
+				}
+			} else {
+				// Use simple one-shot calculation
+				const targetValue = (targetPct / 100) * initialTargetedValue
+				const currentValue = holding.closingValue
+				const difference = targetValue - currentValue
+
+				actionAmount = difference
+
+				if (Math.abs(difference) < options.threshold) {
+					actionStr = 'HOLD'
+					actionAmount = 0
+				} else if (difference > 0) {
+					shares = Math.floor(difference / holding.closingPrice)
+					actionStr = shares > 0 ? `BUY ${shares}` : 'HOLD'
 					if (shares === 0) actionAmount = 0
+				} else {
+					// Sell scenario
+					if (options.buyOnly) {
+						actionStr = 'HOLD'
+						actionAmount = 0
+					} else {
+						shares = Math.floor(Math.abs(difference) / holding.closingPrice)
+						actionStr = shares > 0 ? `SELL ${shares}` : 'HOLD'
+						if (shares === 0) actionAmount = 0
+					}
 				}
 			}
 
@@ -245,10 +359,11 @@ function calculateRebalancing(
 					PERCENTAGE_WIDTH - 1
 				)}% ${formatPercentage(targetPct).padStart(PERCENTAGE_WIDTH - 1)}% ${actionStr.padStart(
 					ACTION_WIDTH
-				)} ${formatCurrency(difference).padStart(AMOUNT_WIDTH - 1)}`
+				)} ${formatCurrency(actionAmount).padStart(AMOUNT_WIDTH - 1)}`
 			)
 		} else {
 			// Stock not in portfolio
+			const targetValue = (targetPct / 100) * initialTargetedValue
 			console.log(`\n⚠️  Warning: ${stock} not in portfolio. Cannot determine market price.`)
 			console.log(`   Target allocation: ${formatPercentage(targetPct)}% (₹${formatCurrency(targetValue)})\n`)
 		}
@@ -295,8 +410,9 @@ function calculateRebalancing(
 async function main() {
 	const args = process.argv.slice(2)
 
-	// Parse buy-only flags
+	// Parse flags
 	const buyOnly = args.includes('--buy-only')
+	const iterative = args.includes('--iterative')
 
 	// Parse threshold flag
 	let threshold = DEFAULT_THRESHOLD
@@ -318,11 +434,15 @@ async function main() {
 		console.log('\nOptions:')
 		console.log('  --buy-only              Only show BUY actions, do not sell any stocks')
 		console.log('  --threshold=<amount>    Minimum difference in ₹ to trigger action (default: 100)')
+		console.log('  --iterative             Use iterative rebalancing (accounts for portfolio value changes)')
 		console.log('\nExamples:')
 		console.log('  bun rebalance.ts Stocks_Holdings_Statement.csv stock-weight.csv')
 		console.log('  bun rebalance.ts Stocks_Holdings_Statement.csv stock-weight.csv --buy-only')
 		console.log('  bun rebalance.ts Stocks_Holdings_Statement.csv stock-weight.csv --threshold=500')
-		console.log('  bun rebalance.ts Stocks_Holdings_Statement.csv stock-weight.csv --buy-only --threshold=200')
+		console.log('  bun rebalance.ts Stocks_Holdings_Statement.csv stock-weight.csv --iterative')
+		console.log(
+			'  bun rebalance.ts Stocks_Holdings_Statement.csv stock-weight.csv --buy-only --threshold=200 --iterative'
+		)
 		process.exit(1)
 	}
 
@@ -334,7 +454,7 @@ async function main() {
 		process.exit(1)
 	}
 
-	const options: Options = { buyOnly, threshold }
+	const options: ScriptOptions = { buyOnly, threshold, iterative }
 
 	try {
 		const { holdings, totalValue } = await readHoldings(holdingsFile)

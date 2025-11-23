@@ -1,6 +1,7 @@
 export interface ScriptOptions {
 	buyOnly: boolean
 	threshold: number
+	iterative: boolean
 }
 
 export interface Holdings {

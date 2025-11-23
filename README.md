@@ -5,6 +5,7 @@ A TypeScript tool to help you rebalance your stock portfolio based on target wei
 ## Features
 
 - **Smart Rebalancing**: Calculate portfolio rebalancing actions (BUY/SELL shares)
+- **Iterative Mode**: Accounts for portfolio value changes during rebalancing for accurate final allocations
 - **Allocation Analysis**: Compare current allocation vs target allocation with percentage-based calculations
 - **Precise Recommendations**: Show exact number of shares to trade
 - **Flexible Modes**: Buy-only mode to avoid triggering capital gains taxes
@@ -37,6 +38,7 @@ bun rebalance.ts <holdings-file.csv> <target-weights.csv> [options]
 |--------|-------------|---------|
 | `--buy-only` | Only show BUY actions, never sell stocks | disabled |
 | `--threshold=<amount>` | Minimum difference in ₹ to trigger an action | 100 |
+| `--iterative` | Use iterative rebalancing (accounts for portfolio value changes) | disabled |
 
 ### Examples
 
@@ -55,9 +57,14 @@ bun rebalance.ts Stocks_Holdings_Statement.csv stock-weight.csv --buy-only
 bun rebalance.ts Stocks_Holdings_Statement.csv stock-weight.csv --threshold=500
 ```
 
+**Iterative rebalancing (more accurate):**
+```bash
+bun rebalance.ts Stocks_Holdings_Statement.csv stock-weight.csv --iterative
+```
+
 **Combine options:**
 ```bash
-bun rebalance.ts Stocks_Holdings_Statement.csv stock-weight.csv --buy-only --threshold=200
+bun rebalance.ts Stocks_Holdings_Statement.csv stock-weight.csv --buy-only --threshold=200 --iterative
 ```
 
 ## CSV File Formats
@@ -192,6 +199,28 @@ The script calculates percentages based **only on stocks in your target weights*
 - Overweight stocks will show as HOLD instead of SELL
 - Net cash needed will be higher as you're only buying, not rebalancing via selling
 
+### Iterative Rebalancing
+
+**The Problem**: Standard rebalancing calculates actions based on your current portfolio value. But when you buy stocks, your portfolio grows, changing the target values for all stocks. Similarly, selling decreases the portfolio value. This means simple rebalancing may require multiple rounds to fully converge.
+
+**The Solution**: `--iterative` mode simulates the rebalancing process iteratively, recalculating targets after each action until the portfolio converges to your target allocations (max 10 iterations).
+
+**When to use it**:
+- ✅ **Buy-only with new capital**: Most impactful here - standard mode underestimates cash needed
+- ✅ **Portfolio significantly out of balance**: When large trades are needed
+- ✅ **Precision matters**: Want final allocation to match targets exactly
+- ❌ **Small adjustments**: Standard mode is sufficient for minor tweaks
+
+**Real Example** (buy-only mode):
+```
+Without --iterative:  Buy ₹48,625   → Portfolio grows, but not to target allocations
+With --iterative:     Buy ₹1,33,200 → Portfolio perfectly balanced at targets
+```
+
+In iterative mode, even overweight stocks may show BUY actions because the growing portfolio requires proportionally more of each stock to maintain percentages.
+
+**Trade-off**: More accurate but recommends larger trades. Combine with `--threshold=<higher-value>` for smaller adjustments.
+
 ## Example Files
 
 Example files are provided to help you get started:
@@ -207,6 +236,9 @@ bun rebalance.ts example-holdings.csv example-weights.csv
 
 # Buy-only mode
 bun rebalance.ts example-holdings.csv example-weights.csv --buy-only
+
+# Iterative mode (more accurate)
+bun rebalance.ts example-holdings.csv example-weights.csv --iterative
 
 # With custom threshold
 bun rebalance.ts example-holdings.csv example-weights.csv --threshold=1000
@@ -230,6 +262,15 @@ bun rebalance.ts holdings.csv weights.csv --threshold=5000
 ```bash
 # Combine buy-only with higher threshold
 bun rebalance.ts holdings.csv weights.csv --buy-only --threshold=2000
+```
+
+### Accurate Rebalancing
+```bash
+# Use iterative mode for precise calculations
+bun rebalance.ts holdings.csv weights.csv --iterative
+
+# Iterative buy-only for accurate addition of new capital
+bun rebalance.ts holdings.csv weights.csv --buy-only --iterative
 ```
 
 ## License
